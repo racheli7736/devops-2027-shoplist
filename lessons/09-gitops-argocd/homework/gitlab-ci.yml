@@ -1,0 +1,49 @@
+# gitlab-ci.yml - the ShopList pipeline from lesson 8, translated to GitLab CI
+# On paper only (not run). In a real GitLab repo this file is .gitlab-ci.yml in the root.
+#
+# GitHub Actions          ->  GitLab CI
+#   needs: test           ->  stages: [test, build]
+#   strategy: matrix      ->  parallel: matrix
+#   ghcr.io, GITHUB_TOKEN ->  $CI_REGISTRY, $CI_REGISTRY_USER / $CI_REGISTRY_PASSWORD
+#   ${GITHUB_SHA::7}      ->  $CI_COMMIT_SHORT_SHA
+
+stages: [test, build]
+
+# ---------- stage 1: test ----------
+
+backend-test:
+  stage: test
+  image: python:3.11
+  script:
+    - python -m py_compile app/backend/*.py          # syntax check
+    - pip install -r app/backend/requirements.txt pytest
+    - cd app/backend && python -m pytest -v          # unit tests
+
+stats-test:
+  stage: test
+  image: node:24-alpine
+  script:
+    - for f in app/stats/*.js; do node --check "$f"; done   # syntax check
+
+chart-lint:
+  stage: test
+  image: alpine/helm:3
+  script:
+    - helm lint helm/shoplist
+
+# ---------- stage 2: build (only if every job in test passed) ----------
+
+build:
+  stage: build
+  image: docker:27
+  services: [docker:27-dind]           # Docker inside Docker, to build images
+  parallel:
+    matrix:
+      - SERVICE: [backend, stats, frontend]   # three copies of this job, in parallel
+  script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY"
+        -u "$CI_REGISTRY_USER" --password-stdin
+    - IMAGE="$CI_REGISTRY_IMAGE/shoplist-$SERVICE"
+    - docker build -t "$IMAGE:$CI_COMMIT_SHORT_SHA" -t "$IMAGE:latest" "app/$SERVICE"
+    - docker push "$IMAGE:$CI_COMMIT_SHORT_SHA"
+    - docker push "$IMAGE:latest"
